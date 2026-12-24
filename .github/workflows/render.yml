@@ -46,6 +46,7 @@ jobs:
         run: nproc && free -h | head -2
       - name: Render chunk
         run: |
+          command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
           pip install --quiet pillow==13.0.0
           T0=$(date +%s)
           python3 comp/render_frames.py ${{ matrix.lo }} ${{ matrix.hi }}
@@ -79,6 +80,7 @@ jobs:
           merge-multiple: true
       - name: Concat + verify
         run: |
+          command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
           : > concat.txt
           for f in $(ls chunks/chunk*.mp4 | sort -V); do
             printf "file '%s'\n" "$PWD/$f" >> concat.txt
