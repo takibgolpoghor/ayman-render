@@ -7,3 +7,8 @@ single master-audio mux, frame-index verification.
 
 Only render code and licence-safe assets live in this repository.
 No credentials, no premium fonts, no unpublished narration.
+
+## Cleanup policy
+Each video project lives on its own short-lived branch. After the final
+master is downloaded and verified, the project branch and its artifacts
+are deleted. Only the render engine (workflow + generic comp code) stays.
