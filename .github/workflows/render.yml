@@ -1,0 +1,100 @@
+name: render
+
+# Public render lane: parallel video-only chunks -> concat-copy -> verify.
+# Standard runners are free and unlimited on public repositories.
+
+on:
+  workflow_dispatch:
+    inputs:
+      total_frames:
+        default: "300"
+      chunk_frames:
+        default: "75"
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        run: |
+          python3 - <<'PY'
+          import json, os
+          total = int("${{ inputs.total_frames }}")
+          cf = int("${{ inputs.chunk_frames }}")
+          chunks = [{"i": n, "lo": lo, "hi": min(lo + cf, total)}
+                    for n, lo in enumerate(range(0, total, cf))]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("matrix=" + json.dumps({"include": chunks}) + "\n")
+          print(chunks)
+          PY
+
+  chunk:
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Runner specs
+        run: nproc && free -h | head -2
+      - name: Render chunk
+        run: |
+          pip install --quiet pillow==13.0.0
+          T0=$(date +%s)
+          python3 comp/render_frames.py ${{ matrix.lo }} ${{ matrix.hi }}
+          echo "render_wall_s=$(( $(date +%s) - T0 ))"
+          COUNT=$(( ${{ matrix.hi }} - ${{ matrix.lo }} ))
+          T0=$(date +%s)
+          ffmpeg -v error -y -framerate 30 -start_number ${{ matrix.lo }} \
+            -i comp/frames/f%04d.jpg -frames:v "$COUNT" \
+            -c:v libx264 -preset medium -crf 16 -pix_fmt yuv420p -r 30 -g 30 \
+            -video_track_timescale 30000 -an chunk${{ matrix.i }}.mp4
+          echo "encode_wall_s=$(( $(date +%s) - T0 ))"
+          GOT=$(ffprobe -v error -select_streams v:0 -count_frames \
+            -show_entries stream=nb_read_frames -of csv=p=0 chunk${{ matrix.i }}.mp4)
+          echo "frames got=$GOT expected=$COUNT"
+          [ "$GOT" = "$COUNT" ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.i }}
+          path: chunk${{ matrix.i }}.mp4
+          compression-level: 0
+          retention-days: 1
+
+  assemble:
+    needs: chunk
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          path: chunks
+          merge-multiple: true
+      - name: Concat + verify
+        run: |
+          : > concat.txt
+          for f in $(ls chunks/chunk*.mp4 | sort -V); do
+            printf "file '%s'\n" "$PWD/$f" >> concat.txt
+          done
+          cat concat.txt
+          ffmpeg -v error -y -f concat -safe 0 -i concat.txt \
+            -map 0:v:0 -c:v copy -an final.mp4
+          GOT=$(ffprobe -v error -select_streams v:0 -count_frames \
+            -show_entries stream=nb_read_frames,width,height,r_frame_rate \
+            -of default=noprint_wrappers=1 final.mp4)
+          echo "$GOT"
+          ffprobe -v error -show_entries format=duration,size \
+            -of default=noprint_wrappers=1 final.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: final
+          path: final.mp4
+          compression-level: 0
+          retention-days: 1
