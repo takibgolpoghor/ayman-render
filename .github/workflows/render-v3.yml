@@ -1,0 +1,40 @@
+name: render-v3
+on: workflow_dispatch
+permissions: {contents: read}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs: {matrix: "${{ steps.plan.outputs.matrix }}"}
+    steps:
+      - id: plan
+        run: |
+          python3 - <<'PY'
+          import json,os
+          chunks=[]
+          for vid,total in [("ank",1626),("nas",1158)]:
+            for n,lo in enumerate(range(0,total,181)):
+              chunks.append({"vid":vid,"i":n,"lo":lo,"hi":min(lo+181,total)})
+          open(os.environ["GITHUB_OUTPUT"],"a").write("matrix="+json.dumps({"include":chunks})+"\n")
+          print(chunks)
+          PY
+  chunk:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy: {fail-fast: false, max-parallel: 20, matrix: "${{ fromJSON(needs.plan.outputs.matrix) }}"}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Render silent chunk
+        run: |
+          command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+          pip install --quiet pillow==11.3.0 numpy
+          python3 -c "from PIL import features; print('raqm',features.check('raqm')); assert features.check('raqm')"
+          T0=$(date +%s)
+          python3 comp/build_v3.py comp/${{ matrix.vid }}.json chunk.mp4 - 0 ${{ matrix.lo }} ${{ matrix.hi }}
+          echo "render_wall_s=$(( $(date +%s) - T0 ))"
+          mv chunk-silent.mp4 ${{ matrix.vid }}-chunk${{ matrix.i }}.mp4
+          GOT=$(ffprobe -v error -select_streams v:0 -count_frames -show_entries stream=nb_read_frames -of csv=p=0 ${{ matrix.vid }}-chunk${{ matrix.i }}.mp4)
+          echo "frames got=$GOT expected=$(( ${{ matrix.hi }} - ${{ matrix.lo }} ))"
+          [ "$GOT" = "$(( ${{ matrix.hi }} - ${{ matrix.lo }} ))" ]
+      - uses: actions/upload-artifact@v4
+        with: {name: "${{ matrix.vid }}-chunk-${{ matrix.i }}", path: "${{ matrix.vid }}-chunk${{ matrix.i }}.mp4", compression-level: 0, retention-days: 1}
